@@ -23,6 +23,10 @@ credentials.json
 ~$*.xlsx
 ~$*.pptx
 
+# Power BI Desktop local cache / machine bindings
+**/.pbi/localSettings.json
+**/.pbi/cache.abf
+
 # Operating System files
 .DS_Store
 Thumbs.db

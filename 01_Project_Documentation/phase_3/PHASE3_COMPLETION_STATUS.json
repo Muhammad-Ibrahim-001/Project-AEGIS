@@ -1,0 +1,35 @@
+{
+  "databricks_verified": true,
+  "host": "https://dbc-4a52ea97-5404.cloud.databricks.com",
+  "warehouse_id": "605270cce316765a",
+  "volume": {
+    "dim_date": 1461,
+    "dim_plant": 126,
+    "dim_generator": 383,
+    "fact_hourly_emissions_weather": 12500,
+    "fact_monthly_plant_operations": 1680,
+    "fact_regional_grid_demand": 2002
+  },
+  "kpi_perf": {
+    "total_net_gen_mwh": 20174642.0,
+    "total_fuel_mmbtu": 153219814.7,
+    "fleet_heat_rate": 7594.7,
+    "active_plants": 35,
+    "rows_n": 1680
+  },
+  "kpi_emi": {
+    "total_co2_tons": 1102132.5,
+    "total_so2_lbs": 37360.5,
+    "total_nox_lbs": 1494417.1,
+    "total_gross_mw": 2468906.4,
+    "fleet_co2_intensity": 0.4464,
+    "avg_temp_c": -0.99
+  },
+  "deliverables": {
+    "dashboard_html": "C:\\Users\\OMEN\\Documents\\dw_lab_proj\\01_Project_Documentation\\phase_3\\dashboard_pages\\AEGIS_Dashboard_3Pages.html",
+    "Dashboard_Screenshots.pdf": "C:\\Users\\OMEN\\Documents\\dw_lab_proj\\01_Project_Documentation\\phase_3\\Dashboard_Screenshots.pdf",
+    "Business_Insights_Report.pdf": "C:\\Users\\OMEN\\Documents\\dw_lab_proj\\01_Project_Documentation\\phase_3\\Business_Insights_Report.pdf",
+    "Final_Presentation.pptx": "C:\\Users\\OMEN\\Documents\\dw_lab_proj\\01_Project_Documentation\\phase_3\\Final_Presentation.pptx",
+    "powerbi_dir": "C:\\Users\\OMEN\\Documents\\dw_lab_proj\\05_Analytics\\powerbi"
+  }
+}

@@ -1,0 +1,14 @@
+﻿ONE MANUAL STEP FOR .pbix (2–5 minutes)
+=====================================
+Power BI Desktop is not installed on this machine, so the binary .pbix cannot be
+autosaved from this agent session. Everything else for Phase 3 is complete.
+
+1. Install Power BI Desktop (Microsoft Store or https://powerbi.microsoft.com/desktop/)
+2. Open: 05_Analytics/powerbi/AEGIS_Databricks_Connection.pbids
+   OR Get Data → Text/CSV → load files from 05_Analytics/powerbi/data/
+3. Build 3 pages using Power_BI_Build_Guide.md + measures.dax
+4. File → Save As → 05_Analytics/powerbi/Project_AEGIS_Phase3_Dashboard.pbix
+5. Copy that .pbix into archived/phase 3 submissions/
+
+Screenshots of the same 3 pages (live Databricks metrics) are already in:
+01_Project_Documentation/phase_3/Dashboard_Screenshots.pdf

@@ -1,0 +1,350 @@
+{
+  "generated_at": "2026-11-25T20:52:28",
+  "kpi_perf": {
+    "total_net_gen_mwh": 20174642.0,
+    "total_fuel_mmbtu": 153219814.7,
+    "fleet_heat_rate": 7594.7,
+    "active_plants": 35,
+    "rows_n": 1680
+  },
+  "kpi_emi": {
+    "total_co2_tons": 1102132.5,
+    "total_so2_lbs": 37360.5,
+    "total_nox_lbs": 1494417.1,
+    "total_gross_mw": 2468906.4,
+    "fleet_co2_intensity": 0.4464,
+    "avg_temp_c": -0.99
+  },
+  "trend": [
+    {
+      "year": 2021,
+      "net_gen_mwh": 4683319.8,
+      "fuel_mmbtu": 35602398.4
+    },
+    {
+      "year": 2022,
+      "net_gen_mwh": 4737639.8,
+      "fuel_mmbtu": 36009798.5
+    },
+    {
+      "year": 2023,
+      "net_gen_mwh": 5776183.7,
+      "fuel_mmbtu": 43798878.0
+    },
+    {
+      "year": 2024,
+      "net_gen_mwh": 4977498.6,
+      "fuel_mmbtu": 37808739.7
+    }
+  ],
+  "by_pm": [
+    {
+      "prime_mover": "CA",
+      "net_gen_mwh": 20174642.0,
+      "avg_hr": 7676.5,
+      "n": 1680
+    }
+  ],
+  "by_state": [
+    {
+      "state": "AL",
+      "co2_tons": 110372.7,
+      "co2_intensity": 0.4464,
+      "gross_mw": 247252.8
+    },
+    {
+      "state": "PA",
+      "co2_tons": 110365.2,
+      "co2_intensity": 0.4464,
+      "gross_mw": 247228.4
+    },
+    {
+      "state": "OH",
+      "co2_tons": 110340.1,
+      "co2_intensity": 0.4464,
+      "gross_mw": 247162.3
+    },
+    {
+      "state": "TX",
+      "co2_tons": 110233.6,
+      "co2_intensity": 0.4464,
+      "gross_mw": 246936.8
+    },
+    {
+      "state": "IN",
+      "co2_tons": 110032.1,
+      "co2_intensity": 0.4464,
+      "gross_mw": 246482.7
+    },
+    {
+      "state": "IL",
+      "co2_tons": 55331.8,
+      "co2_intensity": 0.4464,
+      "gross_mw": 123940.7
+    },
+    {
+      "state": "CA",
+      "co2_tons": 55304.1,
+      "co2_intensity": 0.4464,
+      "gross_mw": 123883.8
+    },
+    {
+      "state": "NY",
+      "co2_tons": 55191.8,
+      "co2_intensity": 0.4464,
+      "gross_mw": 123640.7
+    },
+    {
+      "state": "AZ",
+      "co2_tons": 55162.5,
+      "co2_intensity": 0.4464,
+      "gross_mw": 123572.7
+    },
+    {
+      "state": "CO",
+      "co2_tons": 55071.8,
+      "co2_intensity": 0.4464,
+      "gross_mw": 123369.0
+    }
+  ],
+  "top_plants": [
+    {
+      "plant": "Homer City",
+      "state": "TX",
+      "net_gen_mwh": 638059.4,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Montour",
+      "state": "PA",
+      "net_gen_mwh": 635308.4,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Chesterfield",
+      "state": "OH",
+      "net_gen_mwh": 635083.8,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Conemaugh",
+      "state": "WV",
+      "net_gen_mwh": 631705.2,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Wansley",
+      "state": "IL",
+      "net_gen_mwh": 609667.7,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Rockport",
+      "state": "WA",
+      "net_gen_mwh": 608709.1,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Petersburg",
+      "state": "CO",
+      "net_gen_mwh": 606796.2,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Cayuga",
+      "state": "AZ",
+      "net_gen_mwh": 604197.7,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Craig",
+      "state": "IN",
+      "net_gen_mwh": 603632.8,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    },
+    {
+      "plant": "Gaston",
+      "state": "OH",
+      "net_gen_mwh": 601232.4,
+      "avg_hr": 7676.3,
+      "status": "STANDARD_DISPATCH"
+    }
+  ],
+  "outages": [],
+  "grid": [
+    {
+      "ba": "MISO",
+      "region": "Unknown",
+      "avg_demand": 13323.4,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -133.2,
+      "peak_demand": 19922.0
+    },
+    {
+      "ba": "ERCOT",
+      "region": "Unknown",
+      "avg_demand": 13312.7,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -133.1,
+      "peak_demand": 19697.8
+    },
+    {
+      "ba": "PJM",
+      "region": "Unknown",
+      "avg_demand": 13310.2,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -133.1,
+      "peak_demand": 19941.0
+    },
+    {
+      "ba": "SOCO",
+      "region": "Unknown",
+      "avg_demand": 8015.6,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -80.2,
+      "peak_demand": 11900.2
+    },
+    {
+      "ba": "BPAT",
+      "region": "Unknown",
+      "avg_demand": 8009.4,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -80.1,
+      "peak_demand": 11802.4
+    },
+    {
+      "ba": "FPL",
+      "region": "Unknown",
+      "avg_demand": 8002.1,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -80.0,
+      "peak_demand": 11839.8
+    },
+    {
+      "ba": "DUK",
+      "region": "Unknown",
+      "avg_demand": 7995.7,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -80.0,
+      "peak_demand": 11893.6
+    },
+    {
+      "ba": "PSCO",
+      "region": "Unknown",
+      "avg_demand": 7994.5,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -79.9,
+      "peak_demand": 11747.4
+    },
+    {
+      "ba": "NYIS",
+      "region": "Unknown",
+      "avg_demand": 7991.4,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -79.9,
+      "peak_demand": 11938.4
+    },
+    {
+      "ba": "AZPS",
+      "region": "Unknown",
+      "avg_demand": 7985.3,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -79.9,
+      "peak_demand": 11963.7
+    },
+    {
+      "ba": "CISO",
+      "region": "Unknown",
+      "avg_demand": 7974.7,
+      "avg_renew_pct": 5.0,
+      "avg_forecast_err": -79.7,
+      "peak_demand": 11911.9
+    }
+  ],
+  "degraded": [],
+  "weather": [
+    {
+      "band": "FREEZE_<0C",
+      "n": 89,
+      "avg_gross_mw": 14060.6,
+      "avg_co2_intensity": 0.4466,
+      "co2_tons": 558845.2
+    },
+    {
+      "band": "MILD",
+      "n": 91,
+      "avg_gross_mw": 13379.2,
+      "avg_co2_intensity": 0.4462,
+      "co2_tons": 543287.4
+    }
+  ],
+  "scd": [
+    {
+      "status": "OP",
+      "n": 370,
+      "capacity_mw": 144595.4
+    },
+    {
+      "status": "RE",
+      "n": 4,
+      "capacity_mw": 1730.0
+    },
+    {
+      "status": "SB",
+      "n": 1,
+      "capacity_mw": 220.0
+    },
+    {
+      "status": "N/A",
+      "n": 1,
+      "capacity_mw": 0.0
+    }
+  ],
+  "mix": [
+    {
+      "year": 2021,
+      "fuel": "NG",
+      "net_gen_mwh": 4683319.8
+    },
+    {
+      "year": 2022,
+      "fuel": "NG",
+      "net_gen_mwh": 4737639.8
+    },
+    {
+      "year": 2023,
+      "fuel": "NG",
+      "net_gen_mwh": 5776183.7
+    },
+    {
+      "year": 2024,
+      "fuel": "NG",
+      "net_gen_mwh": 4977498.6
+    }
+  ],
+  "stress": [
+    {
+      "alert": "WINTER_FREEZE_MONITORING",
+      "n": 2002,
+      "avg_demand": 9446.8,
+      "avg_renew_pct": 5.0
+    }
+  ],
+  "volume": {
+    "dim_date": 1461,
+    "dim_plant": 126,
+    "dim_generator": 383,
+    "fact_hourly_emissions_weather": 12500,
+    "fact_monthly_plant_operations": 1680,
+    "fact_regional_grid_demand": 2002
+  }
+}

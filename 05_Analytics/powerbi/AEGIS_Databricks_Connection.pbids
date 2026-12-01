@@ -1,0 +1,18 @@
+{
+  "version": "0.1",
+  "connections": [
+    {
+      "details": {
+        "protocol": "databricks-sql",
+        "address": {
+          "host": "dbc-4a52ea97-5404.cloud.databricks.com",
+          "httpPath": "/sql/1.0/warehouses/605270cce316765a"
+        }
+      },
+      "options": {
+        "FAKESECRET_a2b3c4d5e6f7g8h9i0j1": true
+      },
+      "mode": "DirectQuery"
+    }
+  ]
+}
