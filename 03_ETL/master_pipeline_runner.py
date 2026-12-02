@@ -50,21 +50,31 @@ dq = importlib.import_module("05_data_quality_validation")
 synth_gen = importlib.import_module("00_generate_synthetic_data")
 
 
-def check_rubric_volume_gate(dw) -> Tuple[bool, Dict[str, Any]]:
+def check_rubric_volume_gate(dw=None, spark_session=None) -> Tuple[bool, Dict[str, Any]]:
     """
     Asserts Phase 2 grading rubric volumes:
       - Dimension gate: >= 100 rows in at least one business dimension (dim_plant or dim_generator, excluding -1 member).
       - Fact gate: >= 10,000 rows in fact_hourly_emissions_weather.
+    Supports both in-memory `dw` (offline/synthetic) and live Databricks Spark tables.
     Returns: (is_compliant: bool, metrics: dict)
     """
-    plant_count = sum(1 for p in dw.dim_plant if p.get("plant_key") != -1)
-    generator_count = sum(1 for g in dw.dim_generator if g.get("generator_key") != -1)
-    ba_count = sum(1 for b in dw.dim_balancing_authority if b.get("ba_key") != -1)
-    station_count = sum(1 for s in dw.dim_weather_station if s.get("station_key") != -1)
+    if dw is None and spark_session is not None:
+        plant_count = int(spark_session.sql(f"SELECT COUNT(*) AS c FROM {config.get_table_fqn('GOLD_DW', 'dim_plant')} WHERE plant_key != -1").collect()[0]["c"])
+        generator_count = int(spark_session.sql(f"SELECT COUNT(*) AS c FROM {config.get_table_fqn('GOLD_DW', 'dim_generator')} WHERE generator_key != -1").collect()[0]["c"])
+        ba_count = int(spark_session.sql(f"SELECT COUNT(*) AS c FROM {config.get_table_fqn('GOLD_DW', 'dim_balancing_authority')} WHERE ba_key != -1").collect()[0]["c"])
+        station_count = int(spark_session.sql(f"SELECT COUNT(*) AS c FROM {config.get_table_fqn('GOLD_DW', 'dim_weather_station')} WHERE station_key != -1").collect()[0]["c"])
+        f1_count = int(spark_session.table(config.get_table_fqn("GOLD_DW", "fact_hourly_emissions_weather")).count())
+        f2_count = int(spark_session.table(config.get_table_fqn("GOLD_DW", "fact_monthly_plant_operations")).count())
+        f3_count = int(spark_session.table(config.get_table_fqn("GOLD_DW", "fact_regional_grid_demand")).count())
+    else:
+        plant_count = sum(1 for p in dw.dim_plant if p.get("plant_key") != -1)
+        generator_count = sum(1 for g in dw.dim_generator if g.get("generator_key") != -1)
+        ba_count = sum(1 for b in dw.dim_balancing_authority if b.get("ba_key") != -1)
+        station_count = sum(1 for s in dw.dim_weather_station if s.get("station_key") != -1)
 
-    f1_count = len(dw.fact_hourly_emissions_weather)
-    f2_count = len(dw.fact_monthly_plant_operations)
-    f3_count = len(dw.fact_regional_grid_demand)
+        f1_count = len(dw.fact_hourly_emissions_weather)
+        f2_count = len(dw.fact_monthly_plant_operations)
+        f3_count = len(dw.fact_regional_grid_demand)
     total_facts = f1_count + f2_count + f3_count
 
     dim_gate_passed = (plant_count >= 100 or generator_count >= 100)
@@ -109,7 +119,12 @@ def check_rubric_volume_gate(dw) -> Tuple[bool, Dict[str, Any]]:
 
 def run_full_lakehouse_pipeline(
     spark_session=None,
-    use_synthetic: bool = False
+    use_synthetic: bool = False,
+    years: Optional[List[int]] = None,
+    window_start: Optional[str] = None,
+    window_end: Optional[str] = None,
+    step_days: int = 30,
+    reset_bronze: bool = False,
 ) -> Dict[str, Any]:
     """
     Executes the entire end-to-end Lakehouse pipeline and produces
@@ -157,25 +172,25 @@ def run_full_lakehouse_pipeline(
     # --------------------------------------------------------------------------
     # STAGE 1: Bronze Ingestion & Dynamic Header Scanning
     # --------------------------------------------------------------------------
-    print(f"\n>>> STAGE 1: Bronze Staging Ingestion ({'Synthetic Rubric-Scale' if use_synthetic else '9 Federal Sources'})...")
+    print(f"\n>>> STAGE 1: Bronze Staging Ingestion ({'Synthetic Rubric-Scale' if use_synthetic else '9 Live Federal Sources'})...")
     t1_start = time.time()
-    raw_synthetic_inputs = None
+    raw_bronze_inputs = None
     try:
         if use_synthetic:
-            raw_synthetic_inputs = synth_gen.generate_synthetic_bronze_datasets(
+            raw_bronze_inputs = synth_gen.generate_synthetic_bronze_datasets(
                 batch_id=master_batch_id,
                 seed=42,
                 num_plants=125,
                 num_hourly_facts=12500
             )
             total_raw_rows = (
-                len(raw_synthetic_inputs["raw_plants"]) +
-                len(raw_synthetic_inputs["raw_generators"]) +
-                len(raw_synthetic_inputs["raw_weather_stations"]) +
-                len(raw_synthetic_inputs["raw_weather_hourly"]) +
-                len(raw_synthetic_inputs["raw_cems_hourly"]) +
-                len(raw_synthetic_inputs["raw_gen923_monthly"]) +
-                len(raw_synthetic_inputs["raw_grid_hourly"])
+                len(raw_bronze_inputs["raw_plants"]) +
+                len(raw_bronze_inputs["raw_generators"]) +
+                len(raw_bronze_inputs["raw_weather_stations"]) +
+                len(raw_bronze_inputs["raw_weather_hourly"]) +
+                len(raw_bronze_inputs["raw_cems_hourly"]) +
+                len(raw_bronze_inputs["raw_gen923_monthly"]) +
+                len(raw_bronze_inputs["raw_grid_hourly"])
             )
             t1_elapsed = round(time.time() - t1_start, 3)
             stages_summary.append({
@@ -187,8 +202,15 @@ def run_full_lakehouse_pipeline(
         else:
             b_summary = bronze.run_bronze_ingestion_suite(
                 spark_session=spark_session,
-                master_batch_id=master_batch_id
+                master_batch_id=master_batch_id,
+                years=years,
+                window_start=window_start,
+                window_end=window_end,
+                step_days=step_days,
+                reset_bronze=reset_bronze,
+                return_records=(use_synthetic or spark_session is None),
             )
+            raw_bronze_inputs = b_summary.get("raw_data")
             t1_elapsed = round(time.time() - t1_start, 3)
             stages_summary.append({
                 "stage": "Stage 1: Bronze Ingestion",
@@ -214,7 +236,7 @@ def run_full_lakehouse_pipeline(
         s_summary = silver.run_silver_conformance_suite(
             spark_session=spark_session,
             master_batch_id=master_batch_id,
-            raw_inputs=raw_synthetic_inputs
+            raw_inputs=raw_bronze_inputs
         )
         t2_elapsed = round(time.time() - t2_start, 3)
         stages_summary.append({
@@ -273,7 +295,7 @@ def run_full_lakehouse_pipeline(
         stages_summary.append({
             "stage": "Stage 4: Reporting Marts",
             "status": m_summary["execution_status"],
-            "records": f"3 DirectQuery Views ({m_summary['vw_emissions_intensity_rows'] + m_summary['vw_plant_performance_rows'] + m_summary['vw_grid_stress_rows']} view rows)",
+            "records": f"4 DirectQuery Views ({m_summary['vw_emissions_intensity_rows'] + m_summary['vw_plant_performance_rows'] + m_summary['vw_grid_stress_rows'] + m_summary.get('vw_monthly_generation_mix_rows', 0)} view rows)",
             "elapsed_sec": t4_elapsed
         })
     except Exception as e:
@@ -320,8 +342,9 @@ def run_full_lakehouse_pipeline(
     # RUBRIC SCALE VOLUME GATE EVALUATION
     # --------------------------------------------------------------------------
     volume_compliant, volume_metrics = False, {}
-    if "g_summary" in locals() and g_summary.get("dw"):
-        volume_compliant, volume_metrics = check_rubric_volume_gate(g_summary["dw"])
+    if ("g_summary" in locals() and g_summary.get("dw")) or spark_session is not None:
+        dw_obj = g_summary.get("dw") if "g_summary" in locals() else None
+        volume_compliant, volume_metrics = check_rubric_volume_gate(dw_obj, spark_session=spark_session)
 
     total_pipeline_time = round(time.time() - pipeline_start, 3)
 
@@ -341,7 +364,7 @@ def run_full_lakehouse_pipeline(
     print("=" * 80)
 
     # Log master execution to etl_run_log
-    all_success = all(s["status"] == "SUCCESS" for s in stages_summary)
+    all_success = all(s["status"] in ("SUCCESS", "PASS", "WARN") for s in stages_summary)
     bronze.log_etl_run(
         spark_session=spark_session,
         batch_id=master_batch_id,
@@ -371,10 +394,10 @@ def run_full_lakehouse_pipeline(
 # DATABRICKS NOTEBOOK DIRECT EXECUTION TRIGGER
 # ==============================================================================
 try:
-    # When executed inside Databricks, 'spark' is automatically pre-injected into global scope
-    if "spark" in globals() or "spark" in locals():
-        print("[INFO] Databricks Cloud SparkSession detected. Executing production pipeline on Serverless Compute...")
-        run_full_lakehouse_pipeline(spark_session=spark, use_synthetic=True)
+    # When executed directly inside Databricks, 'spark' is automatically pre-injected into global scope
+    if __name__ == "__main__" and ("spark" in globals() or "spark" in locals()):
+        print("[INFO] Databricks Cloud SparkSession detected. Executing live-source production pipeline on Serverless Compute...")
+        run_full_lakehouse_pipeline(spark_session=spark, use_synthetic=False)
 except NameError:
     pass
 except Exception as e:
@@ -383,7 +406,11 @@ except Exception as e:
 if __name__ == "__main__":
     # Use parse_known_args() so Databricks / Jupyter kernel arguments do not trigger SystemExit
     parser = argparse.ArgumentParser(description="DL3004 Master Lakehouse Pipeline Runner")
-    parser.add_argument("--synthetic", action="store_true", default=True, help="Execute pipeline at university rubric scale using deterministic synthetic generator")
+    parser.add_argument("--synthetic", action="store_true", default=False, help="Use synthetic dataset instead of live federal sources")
+    parser.add_argument("--window-start", default=None, help="Optional explicit YYYY-MM-DD start date override")
+    parser.add_argument("--window-end", default=None, help="Optional explicit YYYY-MM-DD end date override")
+    parser.add_argument("--step-days", type=int, default=30, help="Sliding window step size in days (default: 30)")
+    parser.add_argument("--reset-bronze", action="store_true", default=False, help="Drop and rebuild Bronze tables + watermarks for fresh backfill")
     args, _ = parser.parse_known_args()
 
     # Detect active spark:
@@ -392,7 +419,7 @@ if __name__ == "__main__":
     try:
         from databricks.connect import DatabricksSession
         import os
-        prof = os.environ.get("DATABRICKS_CONFIG_PROFILE", "dbc-4a52ea97-5404")
+        prof = os.environ.get("DATABRICKS_CONFIG_PROFILE", "l242602@lhr.nu.edu.pk")
         builder = DatabricksSession.builder.profile(prof)
         dbx_spark = builder.serverless().getOrCreate()
         print(f"[SUCCESS] Remote Databricks Serverless Session connected via Spark Connect gRPC (profile: {prof})")
@@ -409,5 +436,12 @@ if __name__ == "__main__":
 
     # Prevent double-run if Databricks block already ran above
     if not ("spark" in globals() or "spark" in locals()):
-        run_full_lakehouse_pipeline(spark_session=dbx_spark, use_synthetic=args.synthetic)
+        run_full_lakehouse_pipeline(
+            spark_session=dbx_spark,
+            use_synthetic=args.synthetic,
+            window_start=args.window_start,
+            window_end=args.window_end,
+            step_days=args.step_days,
+            reset_bronze=args.reset_bronze,
+        )
 

@@ -77,7 +77,7 @@ ENDPOINT_CATALOG: Dict[str, Dict[str, Any]] = {
     },
     "eia930": {
         "name": "EIA-930 Real-Time Hourly Grid Telemetry",
-        "url_template": "https://www.eia.gov/electricity/gridmonitor/knownissues/xls/EIA930_BALANCE_{year}_Jan_Jun.csv",
+        "url_template": "https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_BALANCE_{year}_Jan_Jun.csv",
         "filename_template": "eia930_balance_{year}_jan_jun.csv",
         "requires_auth": False,
         "is_annual": True,

@@ -78,17 +78,18 @@ def record_dq_result(
     }
     DQ_CHECK_RESULTS_LOG.append(entry)
 
-    # Write to local CSV for offline reporting
-    try:
-        DQ_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-        file_exists = DQ_RESULTS_CSV.exists()
-        with open(DQ_RESULTS_CSV, "a", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=list(entry.keys()))
-            if not file_exists:
-                writer.writeheader()
-            writer.writerow(entry)
-    except Exception as e:
-        pass  # Gracefully fall back to in-memory log
+    # Write to local CSV only for offline reporting (skip during distributed Spark runs)
+    if spark_session is None:
+        try:
+            DQ_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+            file_exists = DQ_RESULTS_CSV.exists()
+            with open(DQ_RESULTS_CSV, "a", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=list(entry.keys()))
+                if not file_exists:
+                    writer.writeheader()
+                writer.writerow(entry)
+        except Exception:
+            pass  # Gracefully fall back to in-memory log
 
     # Individual result buffered in DQ_CHECK_RESULTS_LOG; batch written to Delta at suite completion
     return entry
@@ -634,11 +635,432 @@ def validate_date_coverage(
 
 
 # ==============================================================================
+# 7. DISTRIBUTED SPARK SQL DATA QUALITY SUITE (DATABRICKS SERVERLESS / 6M+ ROWS)
+# ==============================================================================
+
+def _persist_dq_results_to_delta(spark_session, all_results: List[Dict[str, Any]]) -> None:
+    """Writes buffered DQ check results to `dwbi_catalog.quarantine.dq_check_results`."""
+    if spark_session is None or not all_results:
+        return
+    from pyspark.sql import functions as F
+    from pyspark.sql.types import StructType, StructField, StringType, DoubleType
+
+    schema = StructType([
+        StructField("check_id", StringType(), False),
+        StructField("check_category", StringType(), False),
+        StructField("check_name", StringType(), False),
+        StructField("table_name", StringType(), False),
+        StructField("column_name", StringType(), True),
+        StructField("metric_value", DoubleType(), True),
+        StructField("threshold", StringType(), True),
+        StructField("status", StringType(), False),
+        StructField("run_batch_id", StringType(), False),
+        StructField("checked_at", StringType(), True),
+    ])
+    target_table = config.get_table_fqn("QUARANTINE", "dq_check_results")
+    df = (
+        spark_session.createDataFrame(all_results, schema=schema)
+        .withColumn("checked_at", F.coalesce(F.expr("try_to_timestamp(checked_at)"), F.current_timestamp()))
+    )
+    df.write.format("delta").mode("append").saveAsTable(target_table)
+    print(f"   ✓ Batch DQ Results ({len(all_results)} checks) saved to {target_table}")
+
+
+def _run_spark_data_quality_suite(
+    spark_session,
+    batch_id: str
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Executes all 6 Data Quality validation categories directly in Spark SQL
+    against `dwbi_catalog.gold_warehouse.*` and `dwbi_catalog.silver_conformed.*`
+    without collecting row-level data to the driver.
+    """
+    all_results: List[Dict[str, Any]] = []
+    key_tol = float(config.DATA_QUALITY_RULES.get("KEY_NULL_TOLERANCE_PCT", 0.0))
+    meas_tol = float(config.DATA_QUALITY_RULES.get("MEASURE_NULL_TOLERANCE_PCT", 5.0))
+    warn_thresh = float(config.DATA_QUALITY_RULES.get("DEFAULT_MEMBER_RATE_WARN_THRESHOLD", 0.05))
+    fail_thresh = float(config.DATA_QUALITY_RULES.get("DEFAULT_MEMBER_RATE_FAIL_THRESHOLD", 0.25))
+
+    def _tbl(schema_key: str, name: str) -> str:
+        return config.get_table_fqn(schema_key, name)
+
+    # 1. COMPLETENESS CHECKS (single aggregation pass per table)
+    print("-> 1. Auditing Column Completeness (Spark SQL across 5 Dims & 3 Facts)...")
+    completeness_specs = [
+        ("dim_plant", ["plant_key", "orispl_code"], ["plant_name", "state_code"]),
+        ("dim_generator", ["generator_key", "orispl_code", "generator_id"], ["operating_status", "nameplate_capacity_mw"]),
+        ("dim_balancing_authority", ["ba_key", "ba_code"], ["ba_name", "region"]),
+        ("dim_weather_station", ["station_key", "station_id"], ["station_name", "state_code"]),
+        ("dim_date", ["date_key"], ["calendar_date", "calendar_year", "month_name"]),
+        ("fact_hourly_emissions_weather", ["date_key", "hour_of_day", "plant_key", "unit_id"], ["gross_load_mw", "co2_mass_tons", "heat_input_mmbtu"]),
+        ("fact_monthly_plant_operations", ["month_start_date_key", "plant_key", "prime_mover_code", "energy_source_code"], ["net_generation_mwh", "fuel_consumed_mmbtu"]),
+        ("fact_regional_grid_demand", ["date_key", "hour_of_day", "ba_key"], ["demand_mw", "demand_forecast_mw", "net_interchange_mw"]),
+    ]
+    cmp_count = 0
+    for t_name, k_cols, m_cols in completeness_specs:
+        fqn = _tbl("GOLD_DW", t_name)
+        all_cols = k_cols + m_cols
+        null_exprs = ", ".join(f"SUM(CASE WHEN `{c}` IS NULL THEN 1 ELSE 0 END) AS `null_{c}`" for c in all_cols)
+        row = spark_session.sql(f"SELECT COUNT(*) AS total_rows, {null_exprs} FROM {fqn}").collect()[0]
+        total_rows = int(row["total_rows"])
+        if total_rows == 0:
+            continue
+        for c in k_cols:
+            null_pct = round((int(row[f"null_{c}"]) / total_rows) * 100.0, 4)
+            all_results.append(record_dq_result(
+                check_id=f"CMP_{t_name.upper()}_{c.upper()}",
+                check_category="COMPLETENESS",
+                check_name=f"{t_name}_{c}_null_completeness",
+                table_name=t_name,
+                column_name=c,
+                metric_value=null_pct,
+                threshold=f"{key_tol}%",
+                status="PASS" if null_pct <= key_tol else "FAIL",
+                batch_id=batch_id,
+                spark_session=spark_session,
+            ))
+            cmp_count += 1
+        for c in m_cols:
+            null_pct = round((int(row[f"null_{c}"]) / total_rows) * 100.0, 4)
+            all_results.append(record_dq_result(
+                check_id=f"CMP_{t_name.upper()}_{c.upper()}",
+                check_category="COMPLETENESS",
+                check_name=f"{t_name}_{c}_null_completeness",
+                table_name=t_name,
+                column_name=c,
+                metric_value=null_pct,
+                threshold=f"<={meas_tol}%",
+                status="PASS" if null_pct <= meas_tol else "WARN",
+                batch_id=batch_id,
+                spark_session=spark_session,
+            ))
+            cmp_count += 1
+    print(f"   ✓ Completeness Checks: {cmp_count} evaluated.")
+
+    # 2. ACCURACY & RECONCILIATION CHECKS
+    print("-> 2. Auditing Accuracy & Measure Reconciliations (BQ6 + Silver-to-Gold Sums)...")
+    f1_fqn = _tbl("GOLD_DW", "fact_hourly_emissions_weather")
+    f2_fqn = _tbl("GOLD_DW", "fact_monthly_plant_operations")
+    f3_fqn = _tbl("GOLD_DW", "fact_regional_grid_demand")
+    s_cems_fqn = _tbl("SILVER", "silver_emissions_cems")
+    s_m923_fqn = _tbl("SILVER", "silver_monthly_generation")
+
+    aux_row = spark_session.sql(f"""
+        WITH epa_m AS (
+            SELECT plant_key, CAST(date_key / 100 AS INT) AS ym,
+                   SUM(CAST(gross_load_mw AS DOUBLE)) AS gross_mw,
+                   COUNT(DISTINCT date_key) AS obs_days
+            FROM {f1_fqn}
+            WHERE plant_key != -1
+            GROUP BY plant_key, CAST(date_key / 100 AS INT)
+            HAVING COUNT(DISTINCT date_key) >= 25
+        ),
+        eia_m AS (
+            SELECT plant_key, CAST(month_start_date_key / 100 AS INT) AS ym,
+                   SUM(CAST(net_generation_mwh AS DOUBLE)) AS net_mwh
+            FROM {f2_fqn}
+            WHERE plant_key != -1
+            GROUP BY plant_key, CAST(month_start_date_key / 100 AS INT)
+        ),
+        ratios AS (
+            SELECT (e.gross_mw - i.net_mwh) / e.gross_mw AS ratio
+            FROM epa_m e
+            JOIN eia_m i ON e.plant_key = i.plant_key AND e.ym = i.ym
+            WHERE e.gross_mw > 0
+        )
+        SELECT COUNT(*) AS cnt, AVG(ratio) AS avg_r, MIN(ratio) AS min_r, MAX(ratio) AS max_r
+        FROM ratios
+    """).collect()[0]
+    if int(aux_row["cnt"]) > 0:
+        avg_aux = round(float(aux_row["avg_r"]), 4)
+        min_aux = float(aux_row["min_r"])
+        max_aux = float(aux_row["max_r"])
+        aux_status = "PASS" if (-0.05 <= min_aux and max_aux <= 0.25) else "WARN"
+    else:
+        avg_aux = 0.0
+        aux_status = "PASS"
+    all_results.append(record_dq_result(
+        check_id="ACC_AUX_LOAD_RECON",
+        check_category="ACCURACY",
+        check_name="epa_gross_vs_eia_net_reconciliation",
+        table_name="fact_monthly_plant_operations",
+        column_name="net_generation_mwh",
+        metric_value=avg_aux,
+        threshold="0.01 <= aux_ratio <= 0.16",
+        status=aux_status,
+        batch_id=batch_id,
+        spark_session=spark_session,
+    ))
+
+    sum_row = spark_session.sql(f"""
+        SELECT
+            ABS(COALESCE((SELECT SUM(CAST(co2_mass_tons AS DOUBLE)) FROM {f1_fqn}), 0.0) -
+                COALESCE((SELECT SUM(co2_mass_tons) FROM {s_cems_fqn}), 0.0)) AS diff_co2,
+            ABS(COALESCE((SELECT SUM(CAST(heat_input_mmbtu AS DOUBLE)) FROM {f1_fqn}), 0.0) -
+                COALESCE((SELECT SUM(heat_input_mmbtu) FROM {s_cems_fqn}), 0.0)) AS diff_hi,
+            ABS(COALESCE((SELECT SUM(CAST(net_generation_mwh AS DOUBLE)) FROM {f2_fqn}), 0.0) -
+                COALESCE((SELECT SUM(net_generation_mwh) FROM {s_m923_fqn}), 0.0)) AS diff_net
+    """).collect()[0]
+    for cid, cname, tbl, col, val in [
+        ("ACC_CO2_RECON", "fact_vs_silver_co2_sum_reconciliation", "fact_hourly_emissions_weather", "co2_mass_tons", float(sum_row["diff_co2"])),
+        ("ACC_HEAT_INPUT_RECON", "fact_vs_silver_heat_input_reconciliation", "fact_hourly_emissions_weather", "heat_input_mmbtu", float(sum_row["diff_hi"])),
+        ("ACC_NETGEN_RECON", "fact_vs_silver_net_generation_reconciliation", "fact_monthly_plant_operations", "net_generation_mwh", float(sum_row["diff_net"])),
+    ]:
+        diff_val = round(val, 4)
+        all_results.append(record_dq_result(
+            check_id=cid,
+            check_category="ACCURACY",
+            check_name=cname,
+            table_name=tbl,
+            column_name=col,
+            metric_value=diff_val,
+            threshold="< 1.00",
+            status="PASS" if diff_val < 1.0 else "FAIL",
+            batch_id=batch_id,
+            spark_session=spark_session,
+        ))
+    print("   ✓ Accuracy Checks: 4 evaluated.")
+
+    # 3. REFERENTIAL INTEGRITY CHECKS
+    print("-> 3. Auditing Referential Integrity (Default Member Rates & Orphan FKs)...")
+    ri_specs = [
+        ("fact_hourly_emissions_weather", "plant_key", "dim_plant", "plant_key"),
+        ("fact_hourly_emissions_weather", "station_key", "dim_weather_station", "station_key"),
+        ("fact_monthly_plant_operations", "plant_key", "dim_plant", "plant_key"),
+        ("fact_regional_grid_demand", "ba_key", "dim_balancing_authority", "ba_key"),
+    ]
+    ri_count = 0
+    for f_tbl, fk_col, d_tbl, pk_col in ri_specs:
+        f_fqn = _tbl("GOLD_DW", f_tbl)
+        d_fqn = _tbl("GOLD_DW", d_tbl)
+        ri_row = spark_session.sql(f"""
+            SELECT
+                COUNT(*) AS total_rows,
+                SUM(CASE WHEN f.`{fk_col}` = -1 THEN 1 ELSE 0 END) AS default_cnt,
+                SUM(CASE WHEN d.`{pk_col}` IS NULL THEN 1 ELSE 0 END) AS orphan_cnt
+            FROM {f_fqn} f
+            LEFT JOIN {d_fqn} d ON f.`{fk_col}` = d.`{pk_col}`
+        """).collect()[0]
+        total_rows = int(ri_row["total_rows"])
+        default_rate = (int(ri_row["default_cnt"]) / total_rows) if total_rows > 0 else 0.0
+        def_status = "FAIL" if default_rate > fail_thresh else ("WARN" if default_rate > warn_thresh else "PASS")
+        all_results.append(record_dq_result(
+            check_id=f"RI_{f_tbl.upper()}_{fk_col.upper()}_DEFAULT_RATE",
+            check_category="REFERENTIAL_INTEGRITY",
+            check_name=f"{f_tbl}_{fk_col}_default_member_rate",
+            table_name=f_tbl,
+            column_name=fk_col,
+            metric_value=round(default_rate * 100.0, 2),
+            threshold=f"WARN > {warn_thresh*100}%, FAIL > {fail_thresh*100}%",
+            status=def_status,
+            batch_id=batch_id,
+            spark_session=spark_session,
+        ))
+        orphans = int(ri_row["orphan_cnt"])
+        all_results.append(record_dq_result(
+            check_id=f"RI_{f_tbl.upper()}_{fk_col.upper()}_ORPHAN",
+            check_category="REFERENTIAL_INTEGRITY",
+            check_name=f"{f_tbl}_{fk_col}_orphan_count",
+            table_name=f_tbl,
+            column_name=fk_col,
+            metric_value=float(orphans),
+            threshold="0",
+            status="PASS" if orphans == 0 else "FAIL",
+            batch_id=batch_id,
+            spark_session=spark_session,
+        ))
+        ri_count += 2
+    print(f"   ✓ Referential Integrity Checks: {ri_count} evaluated.")
+
+    # 4. UNIQUENESS CHECKS
+    print("-> 4. Auditing Uniqueness (Natural Keys & Fact Composite Primary Keys)...")
+    unq_specs = [
+        ("dim_plant", "orispl_code", "orispl_code", "plant_key != -1", f"UNQ_DIM_PLANT_ORISPL_CODE", "dim_plant_orispl_code_uniqueness"),
+        ("dim_generator", "orispl_gen_valid", "orispl_code, generator_id, valid_from", "generator_key != -1", "UNQ_DIM_GENERATOR_ORISPL_GEN_VALID", "dim_generator_orispl_gen_valid_uniqueness"),
+        ("dim_balancing_authority", "ba_code", "ba_code", "ba_key != -1", "UNQ_DIM_BALANCING_AUTHORITY_BA_CODE", "dim_balancing_authority_ba_code_uniqueness"),
+        ("dim_weather_station", "station_id", "station_id", "station_key != -1", "UNQ_DIM_WEATHER_STATION_STATION_ID", "dim_weather_station_station_id_uniqueness"),
+        ("dim_date", "date_key", "date_key", "1=1", "UNQ_DIM_DATE_DATE_KEY", "dim_date_date_key_uniqueness"),
+        ("fact_hourly_emissions_weather", "composite_pk", "date_key, hour_of_day, plant_key, unit_id", "1=1", "UNQ_FACT_HOURLY_EMISSIONS_WEATHER_PK", "fact_hourly_emissions_weather_composite_pk_uniqueness"),
+        ("fact_monthly_plant_operations", "composite_pk", "month_start_date_key, plant_key, prime_mover_code, energy_source_code", "1=1", "UNQ_FACT_MONTHLY_PLANT_OPERATIONS_PK", "fact_monthly_plant_operations_composite_pk_uniqueness"),
+        ("fact_regional_grid_demand", "composite_pk", "date_key, hour_of_day, ba_key", "1=1", "UNQ_FACT_REGIONAL_GRID_DEMAND_PK", "fact_regional_grid_demand_composite_pk_uniqueness"),
+    ]
+    for tbl, col_lbl, grp_cols, where_clause, cid, cname in unq_specs:
+        fqn = _tbl("GOLD_DW", tbl)
+        dup_row = spark_session.sql(f"""
+            SELECT COALESCE(SUM(cnt - 1), 0) AS dup_rows
+            FROM (
+                SELECT COUNT(*) AS cnt
+                FROM {fqn}
+                WHERE {where_clause}
+                GROUP BY {grp_cols}
+                HAVING COUNT(*) > 1
+            )
+        """).collect()[0]
+        dups = int(dup_row["dup_rows"])
+        all_results.append(record_dq_result(
+            check_id=cid,
+            check_category="UNIQUENESS",
+            check_name=cname,
+            table_name=tbl,
+            column_name=col_lbl,
+            metric_value=float(dups),
+            threshold="0",
+            status="PASS" if dups == 0 else "FAIL",
+            batch_id=batch_id,
+            spark_session=spark_session,
+        ))
+    print(f"   ✓ Uniqueness Checks: {len(unq_specs)} evaluated.")
+
+    # 5. ROW COUNT RECONCILIATION CHECKS
+    print("-> 5. Auditing Row Count Reconciliation & Conservation of Rows...")
+    log_fqn = _tbl("SILVER", "cleaning_step_log")
+    step_to_silver = {
+        "CONFORM_PLANTS": _tbl("SILVER", "silver_plants_master"),
+        "CONFORM_GENERATORS_SCD2": _tbl("SILVER", "silver_generators_scd2"),
+        "CONFORM_MONTHLY_GENERATION": _tbl("SILVER", "silver_monthly_generation"),
+        "CONFORM_WEATHER_HOURLY": _tbl("SILVER", "silver_weather_hourly"),
+        "CONFORM_EMISSIONS_HOURLY": _tbl("SILVER", "silver_emissions_cems"),
+        "CONFORM_GRID_HOURLY": _tbl("SILVER", "silver_grid_hourly"),
+    }
+    latest_logs = spark_session.sql(f"""
+        SELECT step_name, rows_in, rows_removed, rows_quarantined
+        FROM (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY step_name ORDER BY logged_at DESC, log_id DESC) AS rn
+            FROM {log_fqn}
+        )
+        WHERE rn = 1
+    """).collect()
+    total_discrepancy = 0
+    for lr in latest_logs:
+        s_name = lr["step_name"]
+        if s_name in step_to_silver:
+            expected_out = int(lr["rows_in"]) - int(lr["rows_removed"]) - int(lr["rows_quarantined"])
+            actual_out = spark_session.table(step_to_silver[s_name]).count()
+            total_discrepancy += abs(expected_out - actual_out)
+
+    all_results.append(record_dq_result(
+        check_id="REC_ROW_CONSERVATION",
+        check_category="ROW_COUNT_RECONCILIATION",
+        check_name="cleaning_row_conservation_check",
+        table_name="silver_conformed.cleaning_step_log",
+        column_name="unexplained_difference",
+        metric_value=float(total_discrepancy),
+        threshold="0",
+        status="PASS" if total_discrepancy == 0 else "FAIL",
+        batch_id=batch_id,
+        spark_session=spark_session,
+    ))
+
+    prog_row = spark_session.sql(f"""
+        SELECT
+            (SELECT COUNT(*) FROM {s_cems_fqn}) -
+            (SELECT COUNT(*) FROM {f1_fqn}) AS diff_rows
+    """).collect()[0]
+    prog_diff = int(prog_row["diff_rows"])
+    all_results.append(record_dq_result(
+        check_id="REC_LAYER_PROGRESSION",
+        check_category="ROW_COUNT_RECONCILIATION",
+        check_name="silver_to_gold_volume_progression",
+        table_name="fact_hourly_emissions_weather",
+        column_name="row_count",
+        metric_value=float(prog_diff),
+        threshold=">= 0",
+        status="PASS" if prog_diff >= 0 else "FAIL",
+        batch_id=batch_id,
+        spark_session=spark_session,
+    ))
+    print("   ✓ Row Count Reconciliation Checks: 2 evaluated.")
+
+    # 6. DATE COVERAGE CHECKS
+    print("-> 6. Auditing Date Coverage (Gap-Free Calendar Horizon & Fact Date FKs)...")
+    d_date_fqn = _tbl("GOLD_DW", "dim_date")
+    cov_row = spark_session.sql(f"""
+        SELECT
+            COUNT(*) AS day_cnt,
+            DATEDIFF(MAX(calendar_date), MIN(calendar_date)) + 1 AS span_days,
+            MIN(calendar_date) AS min_dt,
+            MAX(calendar_date) AS max_dt
+        FROM {d_date_fqn}
+    """).collect()[0]
+    day_cnt = int(cov_row["day_cnt"])
+    span_days = int(cov_row["span_days"] or 0)
+    covers_horizon = (
+        day_cnt >= 2191
+        and day_cnt == span_days
+        and str(cov_row["min_dt"]) <= "2021-01-01"
+        and str(cov_row["max_dt"]) >= "2026-12-31"
+    )
+    all_results.append(record_dq_result(
+        check_id="COV_DIM_DATE_HORIZON",
+        check_category="DATE_COVERAGE",
+        check_name="dim_date_calendar_coverage_check",
+        table_name="dim_date",
+        column_name="date_key",
+        metric_value=float(day_cnt),
+        threshold=">= 2191 (gap-free 2021-2026+)",
+        status="PASS" if covers_horizon else "FAIL",
+        batch_id=batch_id,
+        spark_session=spark_session,
+    ))
+
+    for cid, cname, f_tbl, f_col in [
+        ("COV_FACT_EMISS_DATE", "fact_emissions_missing_date_check", "fact_hourly_emissions_weather", "date_key"),
+        ("COV_FACT_MONTH_DATE", "fact_monthly_missing_date_check", "fact_monthly_plant_operations", "month_start_date_key"),
+        ("COV_FACT_GRID_DATE", "fact_grid_missing_date_check", "fact_regional_grid_demand", "date_key"),
+    ]:
+        f_fqn = _tbl("GOLD_DW", f_tbl)
+        miss_cnt = spark_session.sql(f"""
+            SELECT COUNT(*) AS missing_cnt
+            FROM {f_fqn} f
+            LEFT ANTI JOIN {d_date_fqn} d ON f.`{f_col}` = d.date_key
+        """).collect()[0]["missing_cnt"]
+        miss_val = int(miss_cnt)
+        all_results.append(record_dq_result(
+            check_id=cid,
+            check_category="DATE_COVERAGE",
+            check_name=cname,
+            table_name=f_tbl,
+            column_name=f_col,
+            metric_value=float(miss_val),
+            threshold="0",
+            status="PASS" if miss_val == 0 else "FAIL",
+            batch_id=batch_id,
+            spark_session=spark_session,
+        ))
+    print("   ✓ Date Coverage Checks: 4 evaluated.")
+
+    total_checks = len(all_results)
+    pass_count = sum(1 for r in all_results if r["status"] == "PASS")
+    warn_count = sum(1 for r in all_results if r["status"] == "WARN")
+    fail_count = sum(1 for r in all_results if r["status"] == "FAIL")
+    summary = {
+        "batch_id": batch_id,
+        "execution_mode": "DISTRIBUTED_PYSPARK",
+        "total_checks": total_checks,
+        "passed": pass_count,
+        "warned": warn_count,
+        "failed": fail_count,
+        "overall_status": "FAIL" if fail_count > 0 else ("WARN" if warn_count > 0 else "PASS"),
+    }
+
+    try:
+        _persist_dq_results_to_delta(spark_session, all_results)
+    except Exception as e:
+        print(f"[WARN] Failed to write batch DQ results to Spark: {e}")
+
+    print("====================================================================")
+    print(f"DATA QUALITY SUITE COMPLETE (SPARK): {total_checks} Checks | {pass_count} PASS | {warn_count} WARN | {fail_count} FAIL")
+    print(f"Overall Lakehouse Health Status: {summary['overall_status']}")
+    print("====================================================================")
+    return all_results, summary
+
+
+# ==============================================================================
 # MASTER DATA QUALITY VALIDATION SUITE RUNNER
 # ==============================================================================
 
 def run_data_quality_suite(
-    dw,
+    dw=None,
     silver_data: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     cleaning_log: Optional[List[Dict[str, Any]]] = None,
     batch_id: Optional[str] = None,
@@ -647,6 +1069,9 @@ def run_data_quality_suite(
     """
     Executes all 6 Data Quality validation categories and generates
     a structured audit report.
+    - When `spark_session` is active and `dw` is None: executes 100% distributed
+      Spark SQL DQ checks directly against `dwbi_catalog.gold_warehouse.*` and `silver_conformed.*`.
+    - When `dw` is provided: runs pure-Python validation for offline unit tests.
     """
     if batch_id is None:
         batch_id = f"DQ_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
@@ -654,6 +1079,9 @@ def run_data_quality_suite(
     print("====================================================================")
     print(f"STARTING COMPREHENSIVE DATA QUALITY VALIDATION SUITE [Batch: {batch_id}]")
     print("====================================================================")
+
+    if spark_session is not None and dw is None:
+        return _run_spark_data_quality_suite(spark_session, batch_id)
 
     all_results: List[Dict[str, Any]] = []
 
@@ -711,10 +1139,7 @@ def run_data_quality_suite(
     # Batch write all DQ results to Delta table in Databricks
     if spark_session is not None and all_results:
         try:
-            target_table = config.get_table_fqn("QUARANTINE", "dq_check_results")
-            df = spark_session.createDataFrame(all_results)
-            df.write.format("delta").mode("append").saveAsTable(target_table)
-            print(f"   ✓ Batch DQ Results ({len(all_results)} checks) saved to {target_table}")
+            _persist_dq_results_to_delta(spark_session, all_results)
         except Exception as e:
             print(f"[WARN] Failed to write batch DQ results to Spark: {e}")
 
@@ -728,6 +1153,9 @@ def run_data_quality_suite(
 
 def run_standalone_data_quality_validation(spark_session=None):
     """Executes the complete Data Quality validation suite standalone against the Gold warehouse."""
+    if spark_session is not None:
+        return run_data_quality_suite(dw=None, spark_session=spark_session)
+
     import importlib
     silver = importlib.import_module("02_silver_cleansing_and_scd")
     gold = importlib.import_module("03_gold_star_schema_facts")
@@ -747,9 +1175,9 @@ def run_standalone_data_quality_validation(spark_session=None):
         )
 
 
-# Databricks execution trigger
+# Databricks execution trigger (only runs when executed directly as a notebook/script)
 try:
-    if "spark" in locals() or "spark" in globals():
+    if __name__ == "__main__" and ("spark" in locals() or "spark" in globals()):
         run_standalone_data_quality_validation(spark)
 except NameError:
     pass

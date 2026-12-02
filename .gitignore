@@ -41,6 +41,7 @@ desktop.ini
 # Large raw data files (sample files permitted)
 *.zip
 *.tar.gz
+02_Data/raw_data/live_landing/
 
 # Python package build artifacts
 *.egg-info/

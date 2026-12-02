@@ -79,6 +79,23 @@ TEMPORAL_CONFIG: Dict[str, Any] = {
     "TOTAL_CALENDAR_DAYS": 1461
 }
 
+# Balanced Default Incremental Window Configuration (Live Databricks Ingestion)
+INGESTION_WINDOW_CONFIG: Dict[str, Any] = {
+    "INITIAL_BACKFILL_YEARS": [2023, 2024],
+    "INITIAL_WINDOW_START": "2023-01-01",
+    "INITIAL_WINDOW_END": "2023-01-31",   # 31-day initial EPA CEMS window; subsequent runs slide forward
+    "NOAA_INITIAL_WINDOW_END": "2023-12-31",
+    "WINDOW_STEP_DAYS": 30,
+    "TARGET_EPA_STATES": [
+        "AL", "TX", "PA", "OH", "CA", "FL", "IL", "IN", "NY", "NC", "GA", "VA"
+    ],
+    "TARGET_NOAA_ICAOS": [
+        "KMOB", "KDFW", "KIAH", "KPIT", "KCMH", "KLAX",
+        "KMIA", "KORD", "KIND", "KJFK", "KCLT", "KATL"
+    ],
+    "EIA_930_HALVES": ["Jan_Jun", "Jul_Dec"]
+}
+
 # COMMAND ----------
 # ==============================================================================
 # 3. FEDERAL DATA SOURCE DIRECTORY & BULK DOWNLOAD ENDPOINTS
@@ -111,7 +128,7 @@ SOURCES_CONFIG: Dict[str, Any] = {
     "EIA_930": {
         "NAME": "EIA-930 Hourly Electric Grid Monitor",
         "AGENCY": "U.S. Energy Information Administration",
-        "BULK_URL_TEMPLATE": "https://www.eia.gov/electricity/gridmonitor/knownissues/xls/EIA930_BALANCE_{year}_Jan_Jun.csv",
+        "BULK_URL_TEMPLATE": "https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_BALANCE_{year}_Jan_Jun.csv",
         "GRAIN": "Hourly per Balancing Authority"
     },
     
@@ -136,7 +153,9 @@ SOURCES_CONFIG: Dict[str, Any] = {
         "NAME": "NOAA ISD Synoptic Hourly Surface Weather",
         "AGENCY": "NOAA National Centers for Environmental Information",
         "STATION_HISTORY_URL": "https://www.ncei.noaa.gov/pub/data/noaa/isd-history.csv",
-        "ANNUAL_URL_TEMPLATE": "https://www.ncei.noaa.gov/pub/data/noaa/{year}/"
+        "ANNUAL_URL_TEMPLATE": "https://www.ncei.noaa.gov/pub/data/noaa/{year}/",
+        "GLOBAL_HOURLY_URL_TEMPLATE": "https://www.ncei.noaa.gov/pub/data/noaa/{year}/{usaf}-{wban}-{year}.gz",
+        "OBSERVATIONS_API_TEMPLATE": "https://api.weather.gov/stations/{icao}/observations?limit=500"
     }
 }
 
@@ -341,6 +360,21 @@ def init_databricks_environment(spark_session=None):
         ) USING DELTA
     """)
     print(f"✓ Audit Table: '{log_table}' ready.")
+
+    # 4b. Initialize Incremental Ingestion Watermarks Table in Bronze Staging
+    watermark_table = get_table_fqn("BRONZE", "ingestion_watermarks")
+    spark_session.sql(f"""
+        CREATE TABLE IF NOT EXISTS {watermark_table} (
+            source_key         STRING NOT NULL,
+            last_window_start  STRING,
+            last_window_end    STRING,
+            last_year_ingested INT,
+            records_ingested   BIGINT,
+            batch_id           STRING NOT NULL,
+            updated_at         TIMESTAMP
+        ) USING DELTA
+    """)
+    print(f"✓ Watermark Table: '{watermark_table}' ready.")
 
     # 5. Initialize Dead-Letter Quarantine Table
     quarantine_table = get_table_fqn("QUARANTINE", "rejected_records")

@@ -147,6 +147,52 @@ class TestMasterSilverConformanceSuiteOffline(unittest.TestCase):
         self.assertGreater(summary["conformed_weather_count"], 0)
         self.assertGreater(summary["total_conformed_records"], 0)
 
+    def test_monthly_generation_unpivots_12_months_and_uses_elec_mmbtu(self):
+        wide_rows = [{
+            "plant_id": "10836",
+            "plant_name": "Kennebec Energy",
+            "reported_prime_mover": "ST",
+            "reported_fuel_type_code": "WDS",
+            "year": "2024",
+            "netgen_january": "17071.479",
+            "elec_mmbtu_january": "287584",
+            "tot_mmbtu_january": "287584",
+            "quantity_january": "15000",
+            "netgen_july": "17873.371",
+            "elec_mmbtu_july": "288928",
+            "tot_mmbtu_july": "288928",
+            "quantity_july": "15500",
+        }]
+        conformed, quarantined = silver.conform_monthly_generation(wide_rows, batch_id="TEST_923_WIDE")
+        self.assertEqual(len(quarantined), 0)
+        self.assertEqual(len(conformed), 2)
+        by_date = {r["month_start_date_key"]: r for r in conformed}
+        self.assertIn(20240101, by_date)
+        self.assertIn(20240701, by_date)
+        self.assertEqual(by_date[20240101]["heat_rate_validation_code"], "PHYSICALLY_VALID")
+        self.assertAlmostEqual(by_date[20240101]["avg_heat_rate_btu_kwh"], 16845.87, delta=1.0)
+        self.assertAlmostEqual(by_date[20240701]["avg_heat_rate_btu_kwh"], 16165.28, delta=1.0)
+
+    def test_non_thermal_renewable_heat_rate_not_quarantined(self):
+        hr, is_valid, code = silver.calculate_and_validate_heat_rate(8042.0, 2357.0, "HY", "WAT")
+        self.assertTrue(is_valid)
+        self.assertEqual(code, "NON_THERMAL_GENERATION")
+        self.assertAlmostEqual(hr, 3411.96, delta=0.5)
+
+    def test_multi_year_generator_scd2_progression(self):
+        multi_yr = [
+            {"plant_code": "3", "generator_id": "1", "prime_mover": "ST", "status": "OP", "nameplate_capacity_mw": "153.0", "_report_year": "2023"},
+            {"plant_code": "3", "generator_id": "1", "prime_mover": "ST", "status": "OP", "nameplate_capacity_mw": "153.0", "_report_year": "2024"},
+            {"plant_code": "3", "generator_id": "1", "prime_mover": "ST", "status": "RE", "nameplate_capacity_mw": "153.0", "_report_year": "2025"},
+        ]
+        conformed, q = silver.conform_generators_scd2(multi_yr, batch_id="TEST_MULTI_YR")
+        self.assertEqual(len(q), 0)
+        self.assertEqual(len(conformed), 2)
+        closed = [r for r in conformed if not r["is_current"]][0]
+        active = [r for r in conformed if r["is_current"]][0]
+        self.assertEqual((closed["operating_status"], closed["valid_from"], closed["valid_to"]), ("OP", "2023-01-01 00:00:00", "2025-01-01 00:00:00"))
+        self.assertEqual((active["operating_status"], active["valid_from"], active["valid_to"]), ("RE", "2025-01-01 00:00:00", "9999-12-31 23:59:59"))
+
 
 if __name__ == "__main__":
     unittest.main()

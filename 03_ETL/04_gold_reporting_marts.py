@@ -441,6 +441,9 @@ def run_reporting_marts_suite(
 ) -> Dict[str, Any]:
     """
     Deploys or simulates the 4 Power BI DirectQuery reporting views in `gold_marts`.
+    - When `spark_session` is active: executes `CREATE OR REPLACE VIEW` DDL against
+      `dwbi_catalog.gold_warehouse.*` and verifies real view row counts in Spark.
+    - When `spark_session` is None: runs pure-Python view simulation on sample fixtures.
     Logs audit execution to `etl_run_log`.
     """
     master_batch_id = master_batch_id or bronze.generate_batch_id("MARTS_MASTER")
@@ -450,24 +453,72 @@ def run_reporting_marts_suite(
     print(f"DEPLOYING GOLD REPORTING MARTS (DIRECTQUERY VIEWS) [Batch: {master_batch_id}]")
     print("====================================================================")
 
-    # 1. In Databricks Serverless SQL Warehouse mode, execute CREATE VIEW DDL
+    # 1. In Databricks Serverless SQL Warehouse mode, execute CREATE VIEW DDL & verify real counts
     if spark_session is not None:
-        try:
-            spark_session.sql(VIEW_DDL_EMISSIONS_INTENSITY)
-            print("✓ Created View: dwbi_catalog.gold_marts.vw_emissions_intensity")
+        spark_session.sql(VIEW_DDL_EMISSIONS_INTENSITY)
+        print("✓ Created View: dwbi_catalog.gold_marts.vw_emissions_intensity")
 
-            spark_session.sql(VIEW_DDL_PLANT_PERFORMANCE)
-            print("✓ Created View: dwbi_catalog.gold_marts.vw_plant_performance")
+        spark_session.sql(VIEW_DDL_PLANT_PERFORMANCE)
+        print("✓ Created View: dwbi_catalog.gold_marts.vw_plant_performance")
 
-            spark_session.sql(VIEW_DDL_GRID_STRESS)
-            print("✓ Created View: dwbi_catalog.gold_marts.vw_grid_stress")
+        spark_session.sql(VIEW_DDL_GRID_STRESS)
+        print("✓ Created View: dwbi_catalog.gold_marts.vw_grid_stress")
 
-            spark_session.sql(VIEW_DDL_MONTHLY_GENERATION_MIX)
-            print("✓ Created View: dwbi_catalog.gold_marts.vw_monthly_generation_mix")
-        except Exception as e:
-            print(f"[WARN] View creation warning in Spark session: {e}")
+        spark_session.sql(VIEW_DDL_MONTHLY_GENERATION_MIX)
+        print("✓ Created View: dwbi_catalog.gold_marts.vw_monthly_generation_mix")
 
-    # 2. Run offline simulation to verify view calculation integrity
+        v_emiss_cnt = spark_session.table("dwbi_catalog.gold_marts.vw_emissions_intensity").count()
+        v_perf_cnt = spark_session.table("dwbi_catalog.gold_marts.vw_plant_performance").count()
+        v_stress_cnt = spark_session.table("dwbi_catalog.gold_marts.vw_grid_stress").count()
+        v_mix_cnt = spark_session.table("dwbi_catalog.gold_marts.vw_monthly_generation_mix").count()
+
+        facts_read = (
+            spark_session.table(config.get_table_fqn("GOLD_DW", "fact_hourly_emissions_weather")).count()
+            + spark_session.table(config.get_table_fqn("GOLD_DW", "fact_monthly_plant_operations")).count()
+            + spark_session.table(config.get_table_fqn("GOLD_DW", "fact_regional_grid_demand")).count()
+        )
+        total_view_rows = v_emiss_cnt + v_perf_cnt + v_stress_cnt + v_mix_cnt
+
+        bronze.log_etl_run(
+            spark_session=spark_session,
+            batch_id=master_batch_id,
+            pipeline_step="GOLD_MARTS_DEPLOYMENT",
+            source_system="REPORTING_VIEWS_SPARK",
+            records_read=facts_read,
+            records_inserted=total_view_rows,
+            records_updated=0,
+            records_rejected=0,
+            execution_status="SUCCESS",
+            start_time=start_time,
+            end_time=datetime.now(timezone.utc)
+        )
+
+        summary = {
+            "master_batch_id": master_batch_id,
+            "execution_mode": "DISTRIBUTED_PYSPARK",
+            "views_deployed": [
+                "dwbi_catalog.gold_marts.vw_emissions_intensity",
+                "dwbi_catalog.gold_marts.vw_plant_performance",
+                "dwbi_catalog.gold_marts.vw_grid_stress",
+                "dwbi_catalog.gold_marts.vw_monthly_generation_mix"
+            ],
+            "vw_emissions_intensity_rows": v_emiss_cnt,
+            "vw_plant_performance_rows": v_perf_cnt,
+            "vw_grid_stress_rows": v_stress_cnt,
+            "vw_monthly_generation_mix_rows": v_mix_cnt,
+            "execution_status": "SUCCESS"
+        }
+
+        print(f"   • vw_emissions_intensity:    {v_emiss_cnt:,} rows")
+        print(f"   • vw_plant_performance:      {v_perf_cnt:,} rows")
+        print(f"   • vw_grid_stress:            {v_stress_cnt:,} rows")
+        print(f"   • vw_monthly_generation_mix: {v_mix_cnt:,} rows")
+        print("====================================================================")
+        print("REPORTING MARTS READY: 4/4 views verified for Power BI DirectQuery.")
+        print("====================================================================")
+        return summary
+
+    # 2. Offline pure-Python simulation to verify view calculation integrity without Spark
     dw_summary = gold.run_gold_warehouse_pipeline(spark_session=None, master_batch_id=master_batch_id)
     dw = gold.GoldDimensionWarehouse()
     dw.populate_dim_plant([{"orispl_code": 3, "plant_name": "Barry", "state_code": "AL"}])
@@ -508,6 +559,7 @@ def run_reporting_marts_suite(
 
     summary = {
         "master_batch_id": master_batch_id,
+        "execution_mode": "PYTHON_FALLBACK",
         "views_deployed": [
             "dwbi_catalog.gold_marts.vw_emissions_intensity",
             "dwbi_catalog.gold_marts.vw_plant_performance",
@@ -527,9 +579,9 @@ def run_reporting_marts_suite(
     return summary
 
 
-# Databricks execution trigger
+# Databricks execution trigger (only runs when executed directly as a notebook/script)
 try:
-    if "spark" in locals() or "spark" in globals():
+    if __name__ == "__main__" and ("spark" in locals() or "spark" in globals()):
         run_reporting_marts_suite(spark)
 except NameError:
     pass
